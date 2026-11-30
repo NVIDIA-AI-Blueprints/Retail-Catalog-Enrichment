@@ -585,9 +585,9 @@ class TestFaqGenerationWithManual:
         # Verify the prompt contained manual knowledge
         call_args = mock_openai.return_value.chat.completions.create.call_args
         prompt = call_args.kwargs["messages"][1]["content"]
-        assert "PRODUCT MANUAL KNOWLEDGE:" in prompt
-        assert "Battery Life" in prompt
-        assert "12 hours" in prompt
+        data = json.loads(prompt)["untrusted_data"]
+        assert data["manual_knowledge"] == manual_knowledge
+        assert "5 and 10" in call_args.kwargs["messages"][0]["content"]
 
     @patch("backend.vlm.OpenAI")
     @patch("backend.vlm.get_config")
@@ -613,8 +613,8 @@ class TestFaqGenerationWithManual:
 
         call_args = mock_openai.return_value.chat.completions.create.call_args
         prompt = call_args.kwargs["messages"][1]["content"]
-        assert "PRODUCT MANUAL KNOWLEDGE:" not in prompt
-        assert "3 to 5" in prompt
+        assert not json.loads(prompt)["untrusted_data"]["manual_knowledge"]
+        assert "3 to 5" in call_args.kwargs["messages"][0]["content"]
 
     @patch("backend.vlm.OpenAI")
     @patch("backend.vlm.get_config")
@@ -637,8 +637,8 @@ class TestFaqGenerationWithManual:
         )
         call_args = mock_openai.return_value.chat.completions.create.call_args
         prompt = call_args.kwargs["messages"][1]["content"]
-        assert "PRODUCT MANUAL KNOWLEDGE:" not in prompt
-        assert "3 to 5" in prompt
+        assert not any(value.strip() for value in json.loads(prompt)["untrusted_data"]["manual_knowledge"].values())
+        assert "3 to 5" in call_args.kwargs["messages"][0]["content"]
         assert call_args.kwargs["max_tokens"] == 2048
 
     @patch("backend.vlm.OpenAI")

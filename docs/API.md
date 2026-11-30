@@ -413,6 +413,12 @@ With manual knowledge (from `/vlm/manual/extract`): generates up to 10 richer FA
 | `locale` | string | No | Regional locale code (default: `en-US`) |
 | `manual_knowledge` | JSON string | No | Extracted manual knowledge from `/vlm/manual/extract` |
 
+Product fields are normalized using the shared product-data sanitizer: titles are capped at 500 characters, other strings at 4,000, and arrays at 50 items. The combined raw product fields are limited to 64,000 characters and the sanitized product JSON to 32,000.
+
+`manual_knowledge` must be a JSON object of topic-to-text strings. Its raw form field is limited to 128,000 characters; the shared prompt boundary normalizes topic names (128 characters), caps each text value at 12,000 characters, and accepts at most 200 topics. The complete serialized data envelope is limited to 128,000 characters. Product and manual content are sent as untrusted data, separately from system instructions.
+
+Malformed JSON, invalid field types, unsupported locales, or exceeded aggregate/object limits return HTTP 400. Malformed manual JSON is rejected rather than silently ignored. Individual text and array limits truncate using the shared sanitizers.
+
 ### Response Schema
 
 ```json
