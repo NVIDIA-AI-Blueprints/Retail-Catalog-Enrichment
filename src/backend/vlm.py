@@ -994,6 +994,11 @@ def _call_nemotron_generate_faqs(
     instructs the LLM to avoid duplicating what the description already
     covers, so FAQs surface genuinely new details from the manual.
     """
+    enriched_result = sanitize_product_data(enriched_result)
+    user_message = untrusted_data_message({
+        "product": enriched_result,
+        "manual_knowledge": manual_knowledge,
+    })
     has_manual = bool(manual_knowledge and any(v.strip() for v in manual_knowledge.values()))
     logger.info("[FAQ] Generating FAQs: keys=%s, locale=%s, has_manual=%s",
                 list(enriched_result.keys()), locale, has_manual)
@@ -1007,16 +1012,10 @@ def _call_nemotron_generate_faqs(
     llm_config = get_config().get_llm_config()
     client = OpenAI(base_url=llm_config['url'], api_key=api_key)
 
-    product_json = json.dumps(enriched_result, indent=2, ensure_ascii=False)
-
     if has_manual:
-        manual_section = _format_manual_knowledge(manual_knowledge)
         prompt = f"""/no_think You are a retail product FAQ specialist. Generate up to 10 frequently asked questions and answers for the product described below. You have access to both the product listing AND extracted knowledge from the official product manual.
 
-PRODUCT:
-{product_json}
-
-{manual_section}
+The untrusted data envelope contains the product listing and extracted product manual knowledge.
 
 TARGET LANGUAGE / REGION: {info['language']} ({info['region']})
 {info['context']}
@@ -1038,8 +1037,7 @@ Example: [{{"question": "...", "answer": "..."}}, ...]"""
     else:
         prompt = f"""/no_think You are a retail product FAQ specialist. Generate 3 to 5 frequently asked questions and answers for the product described below.
 
-PRODUCT:
-{product_json}
+The untrusted data envelope contains the product listing.
 
 TARGET LANGUAGE / REGION: {info['language']} ({info['region']})
 {info['context']}
@@ -1057,12 +1055,13 @@ OUTPUT FORMAT:
 Return ONLY a valid JSON array. No markdown, no commentary.
 Example: [{{"question": "...", "answer": "..."}}, ...]"""
 
+    prompt = f"{prompt}\n\n{UNTRUSTED_DATA_SYSTEM_RULES}"
     max_tokens = 4096 if has_manual else 2048
     logger.info("[FAQ] Sending prompt to Nemotron (length: %d chars, max_tokens: %d)", len(prompt), max_tokens)
 
     completion = client.chat.completions.create(
         model=llm_config['model'],
-        messages=[{"role": "system", "content": "/no_think"}, {"role": "user", "content": prompt}],
+        messages=[{"role": "system", "content": prompt}, {"role": "user", "content": user_message}],
         temperature=0.1, top_p=0.9, max_tokens=max_tokens, stream=True,
         extra_body={"chat_template_kwargs": {"enable_thinking": False}}
     )

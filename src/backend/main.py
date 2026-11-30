@@ -32,6 +32,8 @@ from backend.policy import evaluate_policy_compliance
 from backend.policy_library import PolicyLibrary
 from backend.prompt_security import (
     MAX_PRODUCT_DATA_FORM_CHARS,
+    MAX_PROMPT_DATA_CHARS,
+    PromptInputError,
     sanitize_brand_instructions,
     sanitize_product_data,
 )
@@ -310,32 +312,35 @@ async def vlm_faqs(
             logger.error(f"/vlm/faqs error: invalid locale={locale}")
             return JSONResponse({"detail": f"Invalid locale. Supported locales: {sorted(VALID_LOCALES)}"}, status_code=400)
 
-        enriched = {
-            "title": title,
-            "description": description,
-            "categories": json.loads(categories),
-            "tags": json.loads(tags),
-            "colors": json.loads(colors),
-        }
+        if sum(len(value) for value in (title, description, categories, tags, colors)) > MAX_PRODUCT_DATA_FORM_CHARS:
+            raise PromptInputError(f"FAQ product fields exceed {MAX_PRODUCT_DATA_FORM_CHARS} characters")
+        if len(manual_knowledge) > MAX_PROMPT_DATA_CHARS:
+            raise PromptInputError(f"manual_knowledge exceeds {MAX_PROMPT_DATA_CHARS} characters")
 
-        parsed_knowledge = None
-        if manual_knowledge and manual_knowledge.strip():
-            try:
-                parsed_knowledge = json.loads(manual_knowledge)
-            except json.JSONDecodeError:
-                logger.warning("/vlm/faqs: invalid manual_knowledge JSON, ignoring")
-            else:
-                if not isinstance(parsed_knowledge, dict) or not all(
-                    isinstance(value, str) for value in parsed_knowledge.values()
-                ):
-                    return JSONResponse(
-                        {"detail": "Invalid manual_knowledge."}, status_code=400
-                    )
+        try:
+            enriched = sanitize_product_data({
+                "title": title,
+                "description": description,
+                "categories": json.loads(categories),
+                "tags": json.loads(tags),
+                "colors": json.loads(colors),
+            })
+            parsed_knowledge = json.loads(manual_knowledge) if manual_knowledge.strip() else None
+        except (json.JSONDecodeError, RecursionError) as exc:
+            raise PromptInputError("Invalid JSON in FAQ input fields.") from exc
+
+        if manual_knowledge.strip() and (
+            not isinstance(parsed_knowledge, dict)
+            or not all(isinstance(value, str) for value in parsed_knowledge.values())
+        ):
+            raise PromptInputError("Invalid manual_knowledge.")
 
         faqs = await asyncio.to_thread(
             _call_nemotron_generate_faqs, enriched, locale, parsed_knowledge
         )
         return JSONResponse({"faqs": faqs})
+    except PromptInputError as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=400)
     except (APIConnectionError, httpx.ConnectError) as exc:
         logger.exception("/vlm/faqs connection error: %s", exc)
         return JSONResponse({

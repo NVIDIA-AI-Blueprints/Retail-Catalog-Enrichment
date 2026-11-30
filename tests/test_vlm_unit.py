@@ -1421,7 +1421,7 @@ class TestCallNemotronGenerateFaqs:
         assert len(result) == 3
         # Verify the prompt included Spanish locale context
         call_args = mock_client.chat.completions.create.call_args
-        prompt = call_args.kwargs["messages"][1]["content"]
+        prompt = call_args.kwargs["messages"][0]["content"]
         assert "Spanish" in prompt
         assert "Spain" in prompt
         assert "Use established retail terminology for the target locale" in prompt
