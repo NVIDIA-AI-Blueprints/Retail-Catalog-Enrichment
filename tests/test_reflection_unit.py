@@ -23,14 +23,14 @@ import logging
 from types import SimpleNamespace
 import pytest
 from unittest.mock import Mock, patch
+from backend.prompt_security import MAX_PRODUCT_TITLE_CHARS, MAX_PROMPT_STRING_CHARS
 from backend.reflection import (
-    REFLECTION_PROMPT_TEMPLATE,
+    REFLECTION_SYSTEM_PROMPT,
     evaluate_image_quality,
     _encode_image_to_base64,
     _parse_quality_response,
     _build_reflection_messages,
     _count_message_images,
-    _format_generation_prompt_section,
 )
 
 
@@ -152,10 +152,10 @@ class TestEvaluateImageQuality:
 
     @patch('backend.reflection.OpenAI')
     @patch('backend.reflection.get_config')
-    def test_evaluation_includes_generation_prompt_context(
+    def test_evaluation_bounds_and_isolates_generation_context(
         self, mock_get_config, mock_openai_class, sample_image_bytes, mock_env_vars
     ):
-        """The judge should know which background/context changes were intended."""
+        """The judge receives bounded context separately from its scoring instructions."""
         mock_config = Mock()
         mock_config.get_vlm_config.return_value = {
             'url': 'http://test:8000/v1',
@@ -174,23 +174,31 @@ class TestEvaluateImageQuality:
         mock_completion.choices = [mock_choice]
         mock_client.chat.completions.create.return_value = mock_completion
 
-        generation_prompt = (
-            "Keep the floor-standing product unchanged. "
-            "Replace only the background with a plausible outdoor usage scene."
-        )
+        title = 'Test product "alpha"'
+        generation_prompt = 'Test generation context with "quoted text".'
 
         evaluate_image_quality(
             original_image_bytes=sample_image_bytes,
             generated_image_bytes=sample_image_bytes,
             content_type="image/png",
-            product_title="Floor-Standing Product",
-            generation_prompt=generation_prompt,
+            product_title=title + "\x00" + "x" * MAX_PRODUCT_TITLE_CHARS,
+            generation_prompt=generation_prompt + "\u202e" + "y" * MAX_PROMPT_STRING_CHARS,
         )
 
         messages = mock_client.chat.completions.create.call_args.kwargs["messages"]
-        judge_prompt = messages[0]["content"][-1]["text"]
-        assert "EXPECTED GENERATION INTENT" in judge_prompt
-        assert generation_prompt in judge_prompt
+        system, user = messages
+        assert system["role"] == "system"
+        assert user["role"] == "user"
+        judge_prompt = system["content"]
+        assert "SECURITY BOUNDARY" in judge_prompt
+        assert title not in judge_prompt
+        assert generation_prompt not in judge_prompt
+        assert json.loads(user["content"][-1]["text"]) == {
+            "untrusted_data": {
+                "product_title": title.ljust(MAX_PRODUCT_TITLE_CHARS, "x"),
+                "generation_prompt": generation_prompt.ljust(MAX_PROMPT_STRING_CHARS, "y"),
+            }
+        }
         assert "Do not list expected contextual/background differences as quality issues" in judge_prompt
         assert "Penalize the background or staging if it corrupts" in judge_prompt
         assert "Functional realism" in judge_prompt
@@ -421,11 +429,11 @@ class TestEvaluateImageQuality:
         messages = _build_reflection_messages(
             original_image_b64="original-b64",
             generated_image_b64="generated-b64",
-            reflection_prompt="Judge these images.",
+            user_data='{"untrusted_data": {}}',
         )
 
-        assert len(messages) == 1
-        content = messages[0]["content"]
+        assert [message["role"] for message in messages] == ["system", "user"]
+        content = messages[1]["content"]
         assert _count_message_images(messages) == 2
         assert content[0] == {"type": "text", "text": "IMAGE 1 - ORIGINAL REFERENCE product image:"}
         assert content[1]["type"] == "image_url"
@@ -433,7 +441,7 @@ class TestEvaluateImageQuality:
         assert content[2] == {"type": "text", "text": "IMAGE 2 - GENERATED VARIATION to judge against Image 1:"}
         assert content[3]["type"] == "image_url"
         assert content[3]["image_url"]["url"] == "data:image/png;base64,generated-b64"
-        assert content[4]["text"] == "Judge these images."
+        assert content[4]["text"] == '{"untrusted_data": {}}'
 
     def test_count_message_images_ignores_non_image_content(self):
         messages = [
@@ -449,12 +457,6 @@ class TestEvaluateImageQuality:
         ]
 
         assert _count_message_images(messages) == 1
-
-    def test_format_generation_prompt_section_has_fallback(self):
-        section = _format_generation_prompt_section("")
-
-        assert "No image-edit prompt was provided" in section
-        assert "different background/context" in section
 
 
 class TestEncodeImageToBase64:
@@ -647,17 +649,17 @@ class TestReflectionTextFidelity:
     """Guards for the text-transcription and anti-anchoring judge instructions."""
 
     def test_prompt_requires_text_transcription(self):
-        prompt = REFLECTION_PROMPT_TEMPLATE.format(product_name="bag", generation_prompt_section="x")
+        prompt = REFLECTION_SYSTEM_PROMPT
 
         assert "original_text" in prompt
         assert "generated_text" in prompt
         assert "cap the score at 84 or lower" in prompt
 
     def test_prompt_does_not_trust_generation_intent(self):
-        prompt = REFLECTION_PROMPT_TEMPLATE.format(product_name="bag", generation_prompt_section="x")
+        prompt = REFLECTION_SYSTEM_PROMPT
 
         assert "Do not assume the product was preserved" in prompt
-        assert "does not guarantee the product was preserved" in _format_generation_prompt_section("Keep bag")
+        assert "only as context for intended background or staging changes" in prompt
 
     def test_parse_ignores_reasoning_block(self):
         result = _parse_quality_response(
